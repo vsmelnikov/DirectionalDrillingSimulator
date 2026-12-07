@@ -1,0 +1,87 @@
+name: Directional Drilling Simulator - Android
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - "source/*.zip"
+      - ".github/workflows/android.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  build-android:
+    name: Test and build Android APK
+    runs-on: ubuntu-24.04
+    container:
+      image: barichello/godot-ci:4.4
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Find and extract project ZIP
+        id: project
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          mapfile -t archives < <(find source -maxdepth 1 -type f -iname '*.zip' | sort)
+
+          if [ "${#archives[@]}" -eq 0 ]; then
+            echo "ERROR: No ZIP archive found in the source/ folder."
+            exit 1
+          fi
+
+          if [ "${#archives[@]}" -gt 1 ]; then
+            echo "ERROR: More than one ZIP archive found in source/. Keep only the version you want to build:"
+            printf '%s\n' "${archives[@]}"
+            exit 1
+          fi
+
+          mkdir -p "$GITHUB_WORKSPACE/unpacked"
+          unzip -q "${archives[0]}" -d "$GITHUB_WORKSPACE/unpacked"
+
+          mapfile -t project_files < <(find "$GITHUB_WORKSPACE/unpacked" -type f -name project.godot)
+
+          if [ "${#project_files[@]}" -ne 1 ]; then
+            echo "ERROR: Expected exactly one project.godot in the ZIP; found ${#project_files[@]}."
+            find "$GITHUB_WORKSPACE/unpacked" -maxdepth 4 -type f | sort | head -200
+            exit 1
+          fi
+
+          project_dir="$(dirname "${project_files[0]}")"
+          echo "path=$project_dir" >> "$GITHUB_OUTPUT"
+          echo "Godot project found at: $project_dir"
+
+      - name: Import project resources
+        shell: bash
+        run: |
+          set -euo pipefail
+          godot --headless --editor --path "${{ steps.project.outputs.path }}" --quit
+
+      - name: Run trajectory calculation tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          godot --headless --path "${{ steps.project.outputs.path }}" \
+            --script "${{ steps.project.outputs.path }}/tests/test_trajectory.gd"
+
+      - name: Export Android debug APK
+        shell: bash
+        run: |
+          set -euo pipefail
+          PROJECT_DIR="${{ steps.project.outputs.path }}"
+          mkdir -p "$GITHUB_WORKSPACE/build/android"
+          godot --headless --verbose --path "$PROJECT_DIR" \
+            --export-debug "Android" \
+            "$GITHUB_WORKSPACE/build/android/DirectionalDrillingSimulator-debug.apk"
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: DirectionalDrillingSimulator-Android-debug
+          path: build/android/DirectionalDrillingSimulator-debug.apk
+          if-no-files-found: error
+          retention-days: 14
